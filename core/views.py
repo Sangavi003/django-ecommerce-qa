@@ -11,6 +11,7 @@ from django.shortcuts import redirect
 from django.shortcuts import render, get_object_or_404
 from django.utils import timezone
 from django.views.generic import ListView, DetailView, View
+from django.db.models import Q
 
 from .forms import CheckoutForm, CouponForm, RefundForm, PaymentForm
 from .models import Item, OrderItem, Order, Address, Payment, Coupon, Refund, UserProfile
@@ -345,10 +346,30 @@ class PaymentView(View):
         return redirect("/payment/stripe/")
 
 
+
 class HomeView(ListView):
     model = Item
     paginate_by = 10
     template_name = "home.html"
+
+    
+def get_queryset(self):
+    queryset = Item.objects.all()
+
+    category = self.request.GET.get('category')
+    search_query = self.request.GET.get('q')
+
+    if category:
+        queryset = queryset.filter(category=category)
+
+    if search_query:
+        queryset = queryset.filter(
+            Q(title__icontains=search_query) |
+            Q(category__icontains=search_query) |
+            Q(description__icontains=search_query)
+        )
+
+    return queryset
 
 
 class OrderSummaryView(LoginRequiredMixin, View):
@@ -456,64 +477,45 @@ def remove_single_item_from_cart(request, slug):
     else:
         messages.info(request, "You do not have an active order")
         return redirect("core:product", slug=slug)
-
-
+ 
 def get_coupon(request, code):
     try:
         coupon = Coupon.objects.get(code=code)
         return coupon
     except ObjectDoesNotExist:
-        messages.info(request, "This coupon does not exist")
-        return redirect("core:checkout")
-
-
+        return None
+    
 class AddCouponView(View):
     def post(self, *args, **kwargs):
         form = CouponForm(self.request.POST or None)
+
         if form.is_valid():
             try:
                 code = form.cleaned_data.get('code')
                 order = Order.objects.get(
-                    user=self.request.user, ordered=False)
-                order.coupon = get_coupon(self.request, code)
-                order.save()
-                messages.success(self.request, "Successfully added coupon")
-                return redirect("core:checkout")
-            except ObjectDoesNotExist:
-                messages.info(self.request, "You do not have an active order")
-                return redirect("core:checkout")
+                    user=self.request.user, ordered=False
+                )
 
+                coupon = get_coupon(self.request, code)
 
-class RequestRefundView(View):
-    def get(self, *args, **kwargs):
-        form = RefundForm()
-        context = {
-            'form': form
-        }
-        return render(self.request, "request_refund.html", context)
+                if coupon is None:
+                    messages.warning(
+                        self.request, "This coupon does not exist"
+                    )
+                    return redirect("core:checkout")
 
-    def post(self, *args, **kwargs):
-        form = RefundForm(self.request.POST)
-        if form.is_valid():
-            ref_code = form.cleaned_data.get('ref_code')
-            message = form.cleaned_data.get('message')
-            email = form.cleaned_data.get('email')
-            # edit the order
-            try:
-                order = Order.objects.get(ref_code=ref_code)
-                order.refund_requested = True
+                order.coupon = coupon
                 order.save()
 
-                # store the refund
-                refund = Refund()
-                refund.order = order
-                refund.reason = message
-                refund.email = email
-                refund.save()
-
-                messages.info(self.request, "Your request was received.")
-                return redirect("core:request-refund")
+                messages.success(
+                    self.request, "Successfully added coupon"
+                )
+                return redirect("core:checkout")
 
             except ObjectDoesNotExist:
-                messages.info(self.request, "This order does not exist.")
-                return redirect("core:request-refund")
+                messages.info(
+                    self.request, "You do not have an active order"
+                )
+                return redirect("core:checkout")
+
+        return redirect("core:checkout")
